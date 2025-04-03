@@ -4,6 +4,6 @@ dependencies:
     source:
       type: idf
     version: 4.3.7
-manifest_hash: fee4e0ba37e68beb1ef5eb16e714b7565f86744bc512cd5868ecc752d486b6f0
+manifest_hash: f071d30ae427877e98255305cf4209b1c8aba5b5d08ca5d393aae786bb6f25e4
 target: esp32
 version: 1.0.0

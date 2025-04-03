@@ -18,6 +18,26 @@ esp_err_t set_up_storage();
 
 void shut_down_storage();
 
-esp_err_t get_ap_credentials(const char* config_filepath, char **ssid, char **password);
+typedef struct {
+    char** filepaths;
+    char* base_path;
+    uint32_t len;
+} filelist;
+
+typedef struct {
+    char* ssid;
+    char* password;
+} wifi_credentials;
+
+typedef struct {
+    wifi_credentials wifi_conf;
+    char* audio_directory;
+} app_configuration;
+
+app_configuration* get_app_config(const char* config_path);
+
+filelist *get_dir_files(const char* dir_path);
+
+void free_filelist(filelist *files);
 
 #endif

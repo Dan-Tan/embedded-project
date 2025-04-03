@@ -1,6 +1,7 @@
 #ifndef _WIFI_CONTROLLER_H_
 #define _WIFI_CONTROLLER_H_
 
-void wc_start_webserver(const char* ssid, const char* password);
+void webserver_handle_disconnect();
+void webserver_handle_connect();
 
 #endif

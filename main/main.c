@@ -10,7 +10,6 @@
 #include "esp_log.h"
 
 // SD card includes
-#include "freertos/portmacro.h"
 #include "freertos/FreeRTOSConfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -26,7 +25,7 @@
 #include "voltage_types.h"
 #include "voltage.h"
 
-#include "wifi_controller.h"
+#include "connect.h"
 
 static const struct aud_i2s_config_t audio_conf = {
     .lrc_gpio = 26,
@@ -179,9 +178,17 @@ void app_main(void)
     if (ret != ESP_OK) {
         ESP_LOGE(MAIN_TAG, "Unable to configure battery voltage readings. Invalid configuration arguements.");
     }
+
+    ESP_LOGI(MAIN_TAG, "1. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     uint32_t voltage = 0;
     read_voltage(&voltage_conf, &voltage);
     printf("voltage: %d\n", voltage);
+
+    aud_err_t aud_err = aud_init(&audio_conf);
+    if (aud_err != AUD_OKAY) {
+        ESP_LOGW(MAIN_TAG, "Failed to setup audio interface.");
+    }
+    ESP_LOGI(MAIN_TAG, "2. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
     ret = set_up_storage();
     if (ret != ESP_OK) {
@@ -189,16 +196,12 @@ void app_main(void)
         has_sd_card = false;
     }
 
-    aud_err_t aud_err = aud_init(&audio_conf);
-    if (aud_err != AUD_OKAY) {
-        ESP_LOGW(MAIN_TAG, "Failed to setup audio interface.");
-    }
     int err = 0;
     char* audio_filename = (char*) calloc(32, sizeof(char));
     strcpy(audio_filename, MOUNT_POINT"/");
 
-    char *ssid = NULL;
-    char *password = NULL;
+    app_configuration* app_config = NULL;
+    filelist *audio_files;
 
     if (has_sd_card) {
         FILE *config_file = fopen(MOUNT_POINT CONFIG_FILE, "r");
@@ -208,18 +211,19 @@ void app_main(void)
         fgets(audio_filename + strlen(audio_filename), 32, config_file);
         fclose(config_file);
         
-        esp_err_t err = get_ap_credentials(MOUNT_POINT CONFIG_FILE, &ssid, &password);
+        app_config = get_app_config(MOUNT_POINT CONFIG_FILE);
+        audio_files = get_dir_files(app_config->audio_directory);
 
-        if (!err == ESP_OK) {
-            ESP_LOGE(MAIN_TAG, "Failed to extract AP credentials.");
-            free(ssid);
-            free(password);
+        if (!app_config) {
+            ESP_LOGE(MAIN_TAG, "Failed to extract app configuration.");
         };
         ESP_LOGI(MAIN_TAG, "Config File Read.");
         ESP_LOG_BUFFER_CHAR(MAIN_TAG, audio_filename, 32);
     }
+    ESP_LOGI(MAIN_TAG, "3. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
-    wc_start_webserver(ssid, password);
+    wifi_app_start(app_config->wifi_conf.ssid, app_config->wifi_conf.password);
+    ESP_LOGI(MAIN_TAG, "4. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     audio_handle = malloc(sizeof(TaskHandle_t));
 
     ESP_LOGI(MAIN_TAG, "Starting deep sleep button listener.");
@@ -245,4 +249,5 @@ void app_main(void)
     while (1) {
         vTaskDelay(1000 / portTICK_RATE_MS);
     }
+    free_filelist(audio_files);
 }

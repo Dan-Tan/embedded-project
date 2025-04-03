@@ -13,9 +13,12 @@
 #include "sdmmc_cmd.h"
 #include "driver/sdmmc_host.h"
 
+#include "ini.h"
+
 // std
 #include <stdio.h>
 #include <string.h>
+#include <dirent.h>
 
 #include "storage.h"
 
@@ -91,182 +94,87 @@ void shut_down_storage() {
     host = NULL;
 }
 
-size_t _max(const size_t x, const size_t y) {
-    if (x > y) {
-        return x;
-    } else {
-        return y;
-    }
+char* add_mount_point(const char* filepath) {
+    const size_t len = strlen(filepath);
+    const size_t mount_len = strlen(MOUNT_POINT);
+    char* new_path = (char*) malloc((len + mount_len + 1) * sizeof(char));
+    strcpy(new_path, MOUNT_POINT"/");
+    strcpy(new_path + mount_len + 1, filepath);
+    printf("%s\n", filepath);
+    printf("%s\n", new_path);
+    printf("%s\n", new_path + mount_len + 1);
+    printf("%s\n", new_path + mount_len + 2);
+    return new_path;
 }
 
-size_t _min(const size_t x, const size_t y) {
-    if (x > y) {
-        return y;
-    } else {
-        return x;
+static int config_parser_handler(void *user, const char *section, const char *name, const char* value) {
+    app_configuration *app_config = (app_configuration*) user;
+
+    #define MATCH(s, n) strcmp(section, s) == 0 && strcmp(name, n) == 0
+    if (MATCH("WiFi AP Credentials", "ssid")) {
+        app_config->wifi_conf.ssid = strdup(value);
+    } else if (MATCH("WiFi AP Credentials", "password")) {
+        app_config->wifi_conf.password = strdup(value);
+    } else if (MATCH("Audio Configuration", "dir")) {
+        app_config->audio_directory = add_mount_point(value);
     }
+    return 0;
 }
 
-bool _sub_str_equal(const char* str1, const size_t n1, const char* str2, const size_t n2) {
-    bool eq = true;
-    for (int i = 0; i < _min(n1, n2); i++) {
-        eq = eq && str1[i] == str2[i];
+app_configuration* get_app_config(const char* config_path) {
+    app_configuration* app_conf = (app_configuration*) malloc(sizeof(app_configuration));
+
+    if (ini_parse(config_path, config_parser_handler, app_conf) < 0) {
+        free(app_conf);
+        return NULL;
     }
-    return eq;
+
+    return app_conf;
 }
 
-size_t extract_value(const char* source, const size_t src_size, char** destination) {
-    bool found_eq_sign = false;
-    bool found_quot = false;
-    
-    int val_start = -1;
-    int val_end   = -1;
-    for (int i = 0; i < src_size; i++) {
-        if (!found_eq_sign && source[i] == '=') {
-            found_eq_sign = true;
-        }
-        if (!found_quot && found_eq_sign && source[i] == '"') {
-            found_quot = true;
-            val_start = i + 1;
-        }
-        if (found_quot && source[i] == '"') {
-            val_end = i;
-        }
+void free_filelist(filelist* files) {
+    for (int i = 0; i < files->len; i++) {
+        free(files->filepaths[i]);
     }
-    printf("line buffer: %s\n", source);
-    printf("val_start: %d, val_end: %d\n", val_start, val_end);
-
-    if (val_start == -1 || val_end == -1) {
-        // did not found starting or ending quotation marks
-        *destination = NULL;
-        return 0;
-    }
-    
-    if (val_start == src_size - 1) {
-        // start size is next to end of line
-        *destination = NULL;
-        return 0;
-    }
-    const size_t dest_buffer_size = val_end - val_start + 1;
-    *destination = (char*) malloc(dest_buffer_size * sizeof(char));
-
-    if (!*destination) {
-        // Failed to allocate
-        return 0;
-    }
-    
-    printf("destination_ptr; %p, size: destination_buffer_size: %d\n", *destination, (int)dest_buffer_size);
-    (*destination)[dest_buffer_size - 1] = '\0';
-    
-    memcpy(*destination, source + val_start, dest_buffer_size - 1);
-
-    return dest_buffer_size;
+    free(files->base_path);
+    free(files);
 }
 
-/**
- * @param char* line_buffer a preallocaed character buffer.
- * @param const size_t buffer_size, size of line_buffer
- * @param FILE* file, file pointer to read from.
- */
-size_t read_line(char* line_buffer, const size_t buffer_size, FILE* file) {
-    memset(line_buffer, 0, buffer_size);
-    line_buffer = fgets(line_buffer, buffer_size, file);
-    char* new_line_c = strchr(line_buffer, '\n');
-    if (!new_line_c) {
-        return 0;
+filelist *get_dir_files(const char* dir_path) {
+
+    ESP_LOGI(SD_TAG, "Getting dir files");
+    filelist *files = (filelist*) malloc(sizeof(filelist));
+    files->base_path = strdup(dir_path);
+    files->len = 0;
+    files->filepaths = NULL;
+
+    DIR *dir;
+    struct dirent *dir_ent;
+
+    uint32_t n_files = 0;
+    dir = opendir(dir_path);
+    if (!dir) {
+        return files;
     }
-    size_t line_len = new_line_c - line_buffer;
-    line_buffer[line_len] = '\0';
-    return line_len;
-}
-
-esp_err_t extract_ap_credentials(FILE *config_file, char **ssid_buffer, char **pass_buffer) {
-    static const char ssid_key[] = "ssid";
-    static const char pass_key[] = "password";
-    
-    bool extracted_pass = false;
-    bool extracted_ssid = false;
-    
-    *ssid_buffer = NULL;
-    *pass_buffer = NULL;
-
-    size_t line_len = 0;
-    char *line_buffer = (char*) malloc(MAX_CONFIG_LINE_LENGTH * sizeof(char));
-
-    line_len = read_line(line_buffer, MAX_CONFIG_LINE_LENGTH, config_file);
-    if (line_len == 0) {
-        ESP_LOGE(SD_TAG, "Found end of config file before extracting AP credentials.");
-    }
-
-    if (_sub_str_equal(ssid_key, 4, line_buffer, line_len) && line_len > 0) {
-        extract_value(line_buffer, line_len, ssid_buffer);    
-        ESP_LOG_BUFFER_CHAR(SD_TAG, ssid_buffer, strlen(*ssid_buffer));
-        extracted_ssid = true;
-    }
-    else {
-        ESP_LOGE(SD_TAG, "Expected ssid key after AP credential config header.");
-    }
-
-    line_len = read_line(line_buffer, MAX_CONFIG_LINE_LENGTH, config_file);
-    if (line_len == 0) {
-        ESP_LOGE(SD_TAG, "Found end of config file before extracting AP credentials.");
-    }
-
-    if (_sub_str_equal(pass_key, 8, line_buffer, line_len) && line_len > 0) {
-        extract_value(line_buffer, line_len, pass_buffer);    
-        ESP_LOG_BUFFER_CHAR(SD_TAG, pass_buffer, strlen(*pass_buffer));
-        extracted_pass = true;
-    }
-    else {
-        ESP_LOGE(SD_TAG, "Expected password key after AP ssid key.");
-    }
-
-    free(line_buffer);
-
-    if (!(extracted_ssid && extracted_pass)) {
-        free(*ssid_buffer);
-        free(*pass_buffer);
-        return ESP_ERR_NOT_FOUND;
-    }
-
-    return ESP_OK;
-}
-
-bool is_wifi_section(const char* buffer, const size_t n) {
-    static const char wifi_header[] = "[WiFi AP Credentials]";
-    static const size_t header_len = 21;
-    const size_t buffer_len = (buffer[n - 1] == '\n') ? n - 1 : n;
-    return _sub_str_equal(wifi_header, header_len, buffer, buffer_len);
-}
-
-esp_err_t get_ap_credentials(const char* config_filepath, char **ssid, char **password) {
-    FILE *config_file = fopen(config_filepath, "r");
-
-    size_t line_len = 0;
-    char *line_buffer = (char*) malloc(MAX_CONFIG_LINE_LENGTH * sizeof(char));
-    
-    while ((line_len = read_line(line_buffer, MAX_CONFIG_LINE_LENGTH, config_file)) != 0) {
-        ESP_LOGI(SD_TAG, "Readling line from configuration file.");
-        ESP_LOG_BUFFER_CHAR(SD_TAG, line_buffer, 128);
-        if (!is_wifi_section(line_buffer, line_len)) {
-            continue;
-        }
-        ESP_LOGI(SD_TAG, "Found AP credentials sections");
-        
-        esp_err_t err = extract_ap_credentials(config_file, ssid, password);
-        if (!(err == ESP_OK)) {
-            ESP_LOGE(SD_TAG, "Failed to extract AP credentials.");
-            free(line_buffer);
-            return err;
-        } else {
-            ESP_LOGE(SD_TAG, "SSID");
-            ESP_LOG_BUFFER_CHAR(SD_TAG, *ssid, MAX_CONFIG_LINE_LENGTH);
-            ESP_LOGE(SD_TAG, "Password");
-            ESP_LOG_BUFFER_CHAR(SD_TAG, *password, MAX_CONFIG_LINE_LENGTH);
-            break;
+    while ((dir_ent = readdir(dir)) != NULL) {
+        if (dir_ent->d_type == DT_REG) {
+            n_files++;
         }
     }
-    free(line_buffer);
+    
+    files->len = n_files;
+    printf("Found %d files.\n", n_files);
+    files->filepaths = (char**) malloc(n_files * sizeof(char*));
 
-    return ESP_OK;
+    rewinddir(dir);
+    n_files = 0;
+    while((dir_ent = readdir(dir)) != NULL) {
+        if (dir_ent->d_type == DT_REG) {
+            ESP_LOG_BUFFER_CHAR(SD_TAG, dir_ent->d_name, 64);
+            files->filepaths[n_files] = strdup(dir_ent->d_name);
+            n_files++;
+        }
+    }
+
+    return files;
 }
