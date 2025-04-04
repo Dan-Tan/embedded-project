@@ -1,7 +1,10 @@
 // wifi controller
 
+#include "audio.h"
+#include "esp_err.h"
 #include "wifi_controller.h"
 #include "connect.h"
+#include "storage.h"
 
 #include <esp_wifi.h>
 #include <esp_event.h>
@@ -20,6 +23,86 @@
 
 static const char *TAG = "example";
 static httpd_handle_t server = NULL;
+static filelist* audio_files;
+
+static const char *failed_to_play_webpage = 
+    "<!DOCTYPE html>"
+    "<html lang=\"en\">"
+    "<head>"
+    "    <meta charset=\"UTF-8\">"
+    "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+    "    <title>Command Error</title>"
+    "    <style>"
+    "        body {"
+    "            font-family: Arial, sans-serif;"
+    "            display: flex;"
+    "            justify-content: center;"
+    "            align-items: center;"
+    "            height: 100vh;"
+    "            margin: 0;"
+    "            background-color: #f5f5f5;"
+    "        }"
+    "        .error-container {"
+    "            text-align: center;"
+    "            background-color: white;"
+    "            padding: 40px;"
+    "            border-radius: 8px;"
+    "            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);"
+    "            max-width: 500px;"
+    "        }"
+    "        .error-icon {"
+    "            font-size: 60px;"
+    "            color: #e74c3c;"
+    "            margin-bottom: 20px;"
+    "        }"
+    "        .error-title {"
+    "            font-size: 24px;"
+    "            color: #333;"
+    "            margin-bottom: 15px;"
+    "        }"
+    "        .error-message {"
+    "            font-size: 16px;"
+    "            color: #666;"
+    "            margin-bottom: 30px;"
+    "        }"
+    "        .home-button {"
+    "            background-color: #3498db;"
+    "            color: white;"
+    "            border: none;"
+    "            border-radius: 4px;"
+    "            padding: 12px 25px;"
+    "            font-size: 16px;"
+    "            cursor: pointer;"
+    "            transition: background-color 0.3s;"
+    "        }"
+    "        .home-button:hover {"
+    "            background-color: #2980b9;"
+    "        }"
+    "    </style>"
+    "</head>"
+    "<body>"
+    "    <div class=\"error-container\">"
+    "        <div class=\"error-icon\">⚠️</div>"
+    "        <h1 class=\"error-title\">Command Error</h1>"
+    "        <p class=\"error-message\">The play file command was blocked by a pre-existing command.</p>"
+    "        <form action=\"/home\">"
+    "            <button type=\"submit\" class=\"home-button\">Return to Home</button>"
+    "        </form>"
+    "    </div>"
+    "</body>"
+    "</html>";
+
+static esp_err_t _call_audio_play(const uint32_t aud_idx) {
+    char *mp3_filename = get_full_filepath(audio_files, aud_idx);
+    aud_err_t err = aud_play_mp3(mp3_filename);
+    free(mp3_filename);
+    if (err == AUD_OKAY) {
+        return ESP_OK;
+    }
+    else {
+        return ESP_ERR_TIMEOUT;
+    }
+}
 
 /* An HTTP GET handler */
 static esp_err_t hello_get_handler(httpd_req_t *req)
@@ -171,46 +254,75 @@ esp_err_t http_404_error_handler(httpd_req_t *req, httpd_err_code_t err)
     return ESP_FAIL;
 }
 
-/* An HTTP PUT handler. This demonstrates realtime
- * registration and deregistration of URI handlers
- */
-static esp_err_t ctrl_put_handler(httpd_req_t *req)
-{
-    char buf;
-    int ret;
-
-    if ((ret = httpd_req_recv(req, &buf, 1)) <= 0) {
-        if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
-            httpd_resp_send_408(req);
-        }
-        return ESP_FAIL;
-    }
-
-    if (buf == '0') {
-        /* URI handlers can be unregistered using the uri string */
-        ESP_LOGI(TAG, "Unregistering /hello and /echo URIs");
-        httpd_unregister_uri(req->handle, "/hello");
-        httpd_unregister_uri(req->handle, "/echo");
-        /* Register the custom error handler */
-        httpd_register_err_handler(req->handle, HTTPD_404_NOT_FOUND, http_404_error_handler);
-    }
-    else {
-        ESP_LOGI(TAG, "Registering /hello and /echo URIs");
-        httpd_register_uri_handler(req->handle, &hello);
-        httpd_register_uri_handler(req->handle, &echo);
-        /* Unregister custom error handler */
-        httpd_register_err_handler(req->handle, HTTPD_404_NOT_FOUND, NULL);
-    }
-
-    /* Respond with empty body */
-    httpd_resp_send(req, NULL, 0);
+static esp_err_t play_error_handler(httpd_req_t *req) {
+    httpd_resp_sendstr(req, failed_to_play_webpage);
     return ESP_OK;
 }
 
-static const httpd_uri_t ctrl = {
-    .uri       = "/ctrl",
-    .method    = HTTP_PUT,
-    .handler   = ctrl_put_handler,
+static const httpd_uri_t play_error = {
+    .uri       = "/play-error",
+    .method    = HTTP_GET,
+    .handler   = play_error_handler,
+    .user_ctx  = NULL
+};
+
+static esp_err_t format_redirect_req(httpd_req_t *req, const char* redirect_uri) {
+    esp_err_t err;
+    if ((err = httpd_resp_set_status(req, "303")) != ESP_OK) {
+        return err;
+    }
+    if ((err = httpd_resp_set_hdr(req, "Location", redirect_uri)) != ESP_OK) {
+        return err;
+    }
+    if ((err = httpd_resp_set_hdr(req, "Content-Length", "0")) != ESP_OK) {
+        return err;
+    }
+    err = httpd_resp_set_hdr(req, "Connection", "Close");
+    return err;
+}
+
+static esp_err_t play_post_handler(httpd_req_t *req) {
+    uint32_t audio_idx = UINT32_MAX;
+    char* buf;
+    size_t buf_len;
+    buf_len = httpd_req_get_url_query_len(req) + 1;
+    if (buf_len > 1) {
+        buf = malloc(buf_len);
+        if (httpd_req_get_url_query_str(req, buf, buf_len) == ESP_OK) {
+            ESP_LOGI(TAG, "Found URL query => %s", buf);
+            char param[32];
+            /* Get value of expected key from query string */
+            if (httpd_query_key_value(buf, "fileindex", param, sizeof(param)) == ESP_OK) {
+                ESP_LOGI(TAG, "Found URL query parameter => fileindex=%s", param);
+                audio_idx = atoi(param);
+                printf("Audio Index: %d", audio_idx);
+            }
+        }
+        free(buf);
+    }
+    printf("audio len: %d", audio_files->len);
+    if (audio_files->len <= audio_idx) {
+        ESP_LOGI(TAG, "Audio index is given is larger then number of available files.");
+        format_redirect_req(req, "/play-error");
+        ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
+        return ESP_OK;
+    }
+    esp_err_t err = _call_audio_play(audio_idx);
+    if (err != ESP_OK) {
+        ESP_LOGI(TAG, "Audio command was");
+        format_redirect_req(req, "/play-error");
+        ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
+        return ESP_OK;
+    }
+    httpd_resp_send_err(req, 204, "");
+
+    return ESP_OK;
+}
+
+static const httpd_uri_t play = {
+    .uri       = "/play",
+    .method    = HTTP_GET,
+    .handler   = play_post_handler,
     .user_ctx  = NULL
 };
 
@@ -227,7 +339,8 @@ static httpd_handle_t start_webserver(void)
         ESP_LOGI(TAG, "Registering URI handlers");
         httpd_register_uri_handler(server, &hello);
         httpd_register_uri_handler(server, &echo);
-        httpd_register_uri_handler(server, &ctrl);
+        httpd_register_uri_handler(server, &play_error);
+        httpd_register_uri_handler(server, &play);
         return server;
     }
 
@@ -258,4 +371,13 @@ void webserver_handle_connect() {
     else {
         ESP_LOGI(TAG, "Webserver already running.");
     }
+}
+
+void set_audio_filelist(const filelist *aud_files) {
+    ESP_LOGI(TAG, "Setting audio file list in webserver.");
+    audio_files = copy_filelist(aud_files);
+}
+
+void free_audio_filelist() {
+    free_filelist(audio_files);
 }

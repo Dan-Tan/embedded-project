@@ -184,7 +184,9 @@ void app_main(void)
     read_voltage(&voltage_conf, &voltage);
     printf("voltage: %d\n", voltage);
 
+    ESP_LOGI(MAIN_TAG, "1a. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     aud_err_t aud_err = aud_init(&audio_conf);
+    ESP_LOGI(MAIN_TAG, "1b. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     if (aud_err != AUD_OKAY) {
         ESP_LOGW(MAIN_TAG, "Failed to setup audio interface.");
     }
@@ -195,13 +197,14 @@ void app_main(void)
         ESP_LOGW(MAIN_TAG, "Failed to mount storage device. Continuing without storage...");
         has_sd_card = false;
     }
+    ESP_LOGI(MAIN_TAG, "2a. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
     int err = 0;
     char* audio_filename = (char*) calloc(32, sizeof(char));
     strcpy(audio_filename, MOUNT_POINT"/");
 
     app_configuration* app_config = NULL;
-    filelist *audio_files;
+    filelist *audio_files = NULL;
 
     if (has_sd_card) {
         FILE *config_file = fopen(MOUNT_POINT CONFIG_FILE, "r");
@@ -211,8 +214,11 @@ void app_main(void)
         fgets(audio_filename + strlen(audio_filename), 32, config_file);
         fclose(config_file);
         
+        ESP_LOGI(MAIN_TAG, "2b. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
         app_config = get_app_config(MOUNT_POINT CONFIG_FILE);
+        ESP_LOGI(MAIN_TAG, "2c. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
         audio_files = get_dir_files(app_config->audio_directory);
+        ESP_LOGI(MAIN_TAG, "2d. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
         if (!app_config) {
             ESP_LOGE(MAIN_TAG, "Failed to extract app configuration.");
@@ -222,7 +228,8 @@ void app_main(void)
     }
     ESP_LOGI(MAIN_TAG, "3. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
-    wifi_app_start(app_config->wifi_conf.ssid, app_config->wifi_conf.password);
+    wifi_app_start(app_config->wifi_conf.ssid, app_config->wifi_conf.password, audio_files);
+    free(audio_files);
     ESP_LOGI(MAIN_TAG, "4. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     audio_handle = malloc(sizeof(TaskHandle_t));
 

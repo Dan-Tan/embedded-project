@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "wifi_controller.h"
+#include "storage.h"
 
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
@@ -69,7 +70,7 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
     }
 }
 
-esp_err_t wifi_app_start(const char* ssid, const char* password) {
+esp_err_t wifi_app_start(const char* ssid, const char* password, const filelist* audio_files) {
     ESP_ERROR_CHECK(nvs_flash_init());
     wifi_event_handle = xEventGroupCreate();
 
@@ -125,6 +126,7 @@ esp_err_t wifi_app_start(const char* ssid, const char* password) {
     if (bits & WIFI_CONNECTED_BIT) {
         ESP_LOGI(TAG, "connected to ap SSID:%s password:%s",
                  (char*)wifi_config.sta.ssid, wifi_config.sta.password);
+        set_audio_filelist(audio_files);
     } else if (bits & WIFI_FAIL_BIT) {
         ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s",
                  ssid, password);

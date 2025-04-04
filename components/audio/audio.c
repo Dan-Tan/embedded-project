@@ -59,17 +59,17 @@ void aud_main(void* unused);
  * False if an audio source currently playing, should not exit
  */
 bool _handle_messages() {
-    uint32_t ret = ulTaskNotifyTake(pdTRUE, 0);
+    uint32_t ret = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
     switch (ret) {
         case AUD_NONE:
             break;
         case AUD_PLAY:
             i2s_start(I2S_PORT_NUM);
-            _IS_PAUSED = false; break;
+            _IS_PAUSED = false;
             return false;
         case AUD_PAUSE:
             i2s_stop(I2S_PORT_NUM);
-            _IS_PAUSED = true; break;
+            _IS_PAUSED = true;
             return false;
         case AUD_SWAP:
             i2s_stop(I2S_PORT_NUM);
@@ -96,7 +96,7 @@ bool _handle_controls() {
         else if (!_IS_PAUSED) {
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(100));    
+        vTaskDelay(pdMS_TO_TICKS(1000));    
     }
     return false;
 }
@@ -109,8 +109,8 @@ aud_err_t aud_init(const struct aud_i2s_config_t *config) {
         .bits_per_sample = 16,
         .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
         .communication_format = I2S_COMM_FORMAT_STAND_MSB,
-        .dma_buf_count = 32,
-        .dma_buf_len = 1024,
+        .dma_buf_count = 16,
+        .dma_buf_len = 256,
         .use_apll = false
     };
 
@@ -298,6 +298,7 @@ int decode_n_frames(
 
 void play_mp3(const void *filepath_v) {
     const char* filepath = (char*) filepath_v;
+    ESP_LOGI(AUDIO_TAG, "play_mp3. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     
     HMP3Decoder mp3d = MP3InitDecoder();
 
@@ -406,6 +407,7 @@ aud_err_t aud_play_mp3(char* filepath) {
         }
         else {
             vTaskResume(AUDIO_HANDLE);
+            _IS_PAUSED = false;
         }
         if (ret == pdPASS) {
             ESP_LOGI(AUDIO_TAG, "Switching to playing mp3 file.");

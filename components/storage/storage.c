@@ -136,8 +136,54 @@ void free_filelist(filelist* files) {
     for (int i = 0; i < files->len; i++) {
         free(files->filepaths[i]);
     }
+    free(files->filepaths);
     free(files->base_path);
     free(files);
+}
+
+filelist* copy_filelist(const filelist* files) {
+    filelist *new_files = (filelist*) malloc(sizeof(filelist));
+    if (!new_files) {
+        return NULL;
+    }
+    new_files->base_path = strdup(files->base_path);
+    if (!new_files->base_path) {
+        free(new_files);
+        return NULL;
+    }
+    new_files->filepaths = (char**) malloc(files->len * sizeof(char*));
+    if (!new_files->filepaths) {
+        free(new_files->base_path);
+        free(new_files);
+        return NULL;
+    }
+
+    for (int i = 0; i < files->len; i++) {
+        new_files->filepaths[i] = strdup(files->filepaths[i]);
+        if (! new_files->filepaths[i]) {
+            new_files->len = i == 0 ? 0 : i - 1;
+            free(new_files);
+            new_files = NULL;
+            break;
+        }
+    }
+    new_files->len = files->len;
+    
+    return new_files;
+}
+
+char* get_full_filepath(const filelist *files, const uint32_t file_idx) {
+    uint32_t base_len = strlen(files->base_path);
+    uint32_t new_len = base_len + strlen(files->filepaths[file_idx]) + 2;
+    char* full_path = (char*) malloc(new_len * sizeof(char));
+    if (!full_path) {
+        return NULL;
+    }
+    full_path[new_len - 1] = '\0';
+    strcpy(full_path, files->base_path);
+    full_path[base_len] = '/';
+    strcpy(full_path + base_len + 1, files->filepaths[file_idx]);
+    return full_path;
 }
 
 filelist *get_dir_files(const char* dir_path) {

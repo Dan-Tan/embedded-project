@@ -38,6 +38,10 @@ app_configuration* get_app_config(const char* config_path);
 
 filelist *get_dir_files(const char* dir_path);
 
+filelist* copy_filelist(const filelist* files);
+
 void free_filelist(filelist *files);
+
+char* get_full_filepath(const filelist *files, const uint32_t file_idx);
 
 #endif
