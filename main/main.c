@@ -181,7 +181,7 @@ void app_main(void)
 
     ESP_LOGI(MAIN_TAG, "1. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     uint32_t voltage = 0;
-    read_voltage(&voltage_conf, &voltage);
+    read_voltage(&voltage);
     printf("voltage: %d\n", voltage);
 
     ESP_LOGI(MAIN_TAG, "1a. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));

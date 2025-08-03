@@ -127,6 +127,7 @@ esp_err_t wifi_app_start(const char* ssid, const char* password, const filelist*
         ESP_LOGI(TAG, "connected to ap SSID:%s password:%s",
                  (char*)wifi_config.sta.ssid, wifi_config.sta.password);
         set_audio_filelist(audio_files);
+        init_home_page_lock();
     } else if (bits & WIFI_FAIL_BIT) {
         ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s",
                  ssid, password);

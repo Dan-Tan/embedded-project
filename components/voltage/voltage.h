@@ -5,6 +5,6 @@
 #include "voltage_types.h"
 
 esp_err_t adc_config(const struct voltage_read_config_t *config);
-uint32_t read_voltage(const struct voltage_read_config_t *config, uint32_t *voltage);
+uint32_t read_voltage(uint32_t *voltage);
 
 #endif // _BATTERY_VOLTAGE_H

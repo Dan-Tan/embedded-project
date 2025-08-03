@@ -109,8 +109,8 @@ aud_err_t aud_init(const struct aud_i2s_config_t *config) {
         .bits_per_sample = 16,
         .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
         .communication_format = I2S_COMM_FORMAT_STAND_MSB,
-        .dma_buf_count = 16,
-        .dma_buf_len = 256,
+        .dma_buf_count = 8,
+        .dma_buf_len = 1024,
         .use_apll = false
     };
 
@@ -156,7 +156,7 @@ aud_err_t aud_init(const struct aud_i2s_config_t *config) {
 
 void lower_volume(short* out, int n_samples) {
     for (int i = 0; i < n_samples; i++) {
-        out[i] = out[i] / 2;
+        out[i] = out[i] / 8;
     }
 }
 
@@ -298,7 +298,6 @@ int decode_n_frames(
 
 void play_mp3(const void *filepath_v) {
     const char* filepath = (char*) filepath_v;
-    ESP_LOGI(AUDIO_TAG, "play_mp3. Available Space: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
     
     HMP3Decoder mp3d = MP3InitDecoder();
 
@@ -308,17 +307,25 @@ void play_mp3(const void *filepath_v) {
 
     if (!audio_file) {
         ESP_LOGE(AUDIO_TAG, "Failed to open audio file.");
+        free(input_buffer);
+        free(output_buffer);
+        return;
     }
 
     if (!input_buffer) {
         ESP_LOGE(AUDIO_TAG, "Input Buffer failed to allocate.");
+        free(input_buffer);
+        free(output_buffer);
         return;
     }
 
     if (!output_buffer) {
         ESP_LOGE(AUDIO_TAG, "Output Buffer failed to allocate.");
+        free(input_buffer);
+        free(output_buffer);
         return;
     }
+    ESP_LOGI(AUDIO_TAG, "play_mp3. Available Space After Allocation: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
     size_t i2s_bytes_written = 0;
     size_t bytes_to_read = AUDIO_BUFFER_SIZE;
@@ -395,6 +402,7 @@ void play_mp3(const void *filepath_v) {
     fclose(audio_file);
     ESP_LOGI(AUDIO_TAG, "Cleaning output buffer.");
     free(output_buffer);
+    ESP_LOGI(AUDIO_TAG, "play_mp3. Available Space After Cleanup: %d", (int) heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 }
 aud_err_t aud_play_mp3(char* filepath) {
     ESP_LOGI(AUDIO_TAG, "Notifying audio task to switch to playing mp3 file.");
