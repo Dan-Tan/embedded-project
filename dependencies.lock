@@ -3,7 +3,7 @@ dependencies:
     component_hash: null
     source:
       type: idf
-    version: 4.3.7
-manifest_hash: f071d30ae427877e98255305cf4209b1c8aba5b5d08ca5d393aae786bb6f25e4
+    version: 4.4.8
+manifest_hash: a39d8944c88c9eba2c119be805d34f5dba7af1fc7ebdc2eb166e4298283bf553
 target: esp32
 version: 1.0.0

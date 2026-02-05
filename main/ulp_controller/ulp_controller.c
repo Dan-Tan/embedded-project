@@ -31,8 +31,6 @@ void init_ulp() {
     ulp_io_switch_number = rtcio_num; /* map from GPIO# to RTC_IO# */
     ulp_io_switch_state = 0;
 
-    printf("ULP Wake Up GPIO: %d, RTC_IO: %d\n", gpio_num, rtcio_num);
-
     /* Initialize selected GPIO as RTC IO, enable input, disable pullup and pulldown */
     rtc_gpio_init(gpio_num);
     rtc_gpio_set_direction(gpio_num, RTC_GPIO_MODE_INPUT_ONLY);

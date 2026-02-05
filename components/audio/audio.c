@@ -169,7 +169,6 @@ void mono_to_stereo(short* out, int n_samples) {
 
 
 void sine_wave() {
-    printf("Playing Sine Wave\n");
     short *output_buffer = malloc(8 * 4410 * sizeof(short));
     if (!output_buffer) {
         ESP_LOGE(AUDIO_TAG, "Input Buffer failed to allocate.");
@@ -506,7 +505,6 @@ aud_err_t aud_stop() {
 void aud_main(void *unused) {
 
     while (1) {
-        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
         _handle_controls();
 
         if (_IS_STOPPED) {

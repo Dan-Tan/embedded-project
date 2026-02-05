@@ -24,7 +24,9 @@
 #include <esp_http_server.h>
 #include "voltage.h"
 
-static const char *TAG = "example";
+#define CORRUPT_CHECK(x) heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true); ESP_LOGI(TAG, x)
+
+static const char *TAG = "WIFI CONTROLLER";
 static httpd_handle_t server = NULL;
 static filelist* audio_files;
 
@@ -305,12 +307,13 @@ static esp_err_t play_post_handler(httpd_req_t *req) {
             if (httpd_query_key_value(buf, "fileindex", param, sizeof(param)) == ESP_OK) {
                 ESP_LOGI(TAG, "Found URL query parameter => fileindex=%s", param);
                 audio_idx = atoi(param);
-                printf("Audio Index: %d", audio_idx);
+                ESP_LOGI(TAG, "Audio Index: %d", audio_idx);
             }
         }
         free(buf);
     }
-    printf("audio len: %d", audio_files->len);
+    ESP_LOGI(TAG, "audio len: %d", audio_files->len);
+    ESP_LOGI(TAG, "audio idx: %d", audio_files->len);
     if (audio_files->len <= audio_idx) {
         ESP_LOGI(TAG, "Audio index is given is larger then number of available files.");
         format_redirect_req(req, "/play-error");
@@ -400,7 +403,6 @@ void webserver_handle_disconnect() {
 }
 
 void webserver_handle_connect() {
-    ESP_LOGI(TAG, "Webserver aalready running.");
     if (server == NULL) {
         ESP_LOGI(TAG, "Starting webserver");
         server = start_webserver();
@@ -411,7 +413,16 @@ void webserver_handle_connect() {
 }
 
 void init_home_page_lock() {
-    vSemaphoreCreateBinary(home_page_lock);
+    uint32_t count = 0;
+    while (count < 5 && home_page_lock == NULL) {
+        ESP_LOGI(TAG, "Initialising home page lock.");
+        vSemaphoreCreateBinary(home_page_lock);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        count++;
+    };
+    if (home_page_lock == NULL) {
+        ESP_LOGE(TAG, "Failed to initialise home page lock.");
+    }
 }
 
 uint32_t total_len_filenames(char **files, uint32_t n_files) {
@@ -437,7 +448,7 @@ void construct_audio_controls_webpage() {
     const uint32_t button_el_len = strlen(button_el) - 4;
     const uint32_t aud_ctrl_fin_len = strlen(audio_controls_final);
     const uint32_t aud_ctr_root_len = strlen(audio_controls);
-    const uint32_t total_form_len = aud_ctrl_fin_len + aud_ctr_root_len + len_files + strlen_fileindexs + button_el_len * audio_files->len;
+    const uint32_t total_form_len = aud_ctrl_fin_len + aud_ctr_root_len + len_files + strlen_fileindexs + button_el_len * audio_files->len + 1;
 
     char *audio_controls_html = (char*) malloc(total_form_len * sizeof(char));
     strcpy(audio_controls_html, audio_controls);
