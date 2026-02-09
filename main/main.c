@@ -273,41 +273,67 @@ void app_main(void)
     ESP_LOGI(MAIN_TAG, "Available Space after mmWave sensor setup: %d",
          (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
-	int err_val = 0;
-	char *audio_filename = (char *)calloc(32, sizeof(char));
-	strcpy(audio_filename, MOUNT_POINT "/");
-
+    char audio_filename[128]; // Increased size for full paths
+    
 	app_configuration *app_config = NULL;
 	filelist *audio_files = NULL;
 
 	if (has_sd_card) {
-		FILE *config_file = fopen(MOUNT_POINT CONFIG_FILE, "r");
-	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-		if (config_file == NULL) {
-			ESP_LOGE(MAIN_TAG, "Failed to config file for reading");
-		}
-		fgets(audio_filename + strlen(audio_filename), 32, config_file);
-		fclose(config_file);
-	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-
 		ESP_LOGI(MAIN_TAG, "Available Space before app config extraction: %d",
 			 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 		app_config = get_app_config(MOUNT_POINT CONFIG_FILE);
 	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
 		ESP_LOGI(MAIN_TAG, "Available Space after app config extraction: %d",
 			 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
-		audio_files = get_dir_files(app_config->audio_directory);
+		
+        if (app_config && app_config->audio_directory) {
+            audio_files = get_dir_files(app_config->audio_directory);
+        } else {
+            ESP_LOGE(MAIN_TAG, "Audio directory not found in config or app_config is NULL.");
+        }
 	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
 		ESP_LOGI(MAIN_TAG, "Available Space after audio files listing: %d",
 			 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
 		if (!app_config) {
 			ESP_LOGE(MAIN_TAG,
-				 "Failed to extract app configuration.");
-		};
-		ESP_LOGI(MAIN_TAG, "Config File Read.");
-		ESP_LOG_BUFFER_CHAR(MAIN_TAG, audio_filename, 32);
-	}
+				 "Failed to extract app configuration. Using default settings.");
+            // Allocate a dummy app_config to prevent crashes if config parsing fails completely
+            app_config = (app_configuration*)calloc(1, sizeof(app_configuration));
+            if (app_config) {
+                // Initialize with some safe defaults if app_config creation failed
+                app_config->wifi_conf.ssid = strdup("default_ssid");
+                app_config->wifi_conf.password = strdup("default_password");
+                app_config->audio_directory = strdup(MOUNT_POINT "/audio");
+                app_config->detection_wait_time_minutes = 1; // Default to 1 minute
+                app_config->detection_audio_filepath = strdup(MOUNT_POINT "/audio/default_detection.mp3");
+            }
+		} else {
+            ESP_LOGI(MAIN_TAG, "Config File Read.");
+            // Ensure audio_filename points to a valid path for monitor_audio_toggle
+            if (app_config->audio_directory) {
+                // Example: construct a path for a default file in the audio directory
+                snprintf(audio_filename, sizeof(audio_filename), "%s/%s", app_config->audio_directory, "default.mp3"); 
+                // Note: The monitor_audio_toggle expects a filename, not a directory. 
+                // This assumes a 'default.mp3' exists in the configured audio_directory.
+            } else {
+                ESP_LOGE(MAIN_TAG, "audio_directory is NULL in app_config. monitor_audio_toggle will use a placeholder.");
+                strncpy(audio_filename, MOUNT_POINT "/default.mp3", sizeof(audio_filename) - 1); // Fallback placeholder
+                audio_filename[sizeof(audio_filename) - 1] = '\0';
+            }
+        }
+	} else { // If has_sd_card is false, still need a dummy app_config
+        app_config = (app_configuration*)calloc(1, sizeof(app_configuration));
+        if (app_config) {
+            app_config->wifi_conf.ssid = strdup("no_sd_ssid");
+            app_config->wifi_conf.password = strdup("no_sd_password");
+            app_config->audio_directory = strdup("/no_sd_audio");
+            app_config->detection_wait_time_minutes = 1; 
+            app_config->detection_audio_filepath = strdup("/no_sd_detection.mp3");
+        }
+        strncpy(audio_filename, "/no_sd_default.mp3", sizeof(audio_filename) - 1); // Placeholder
+        audio_filename[sizeof(audio_filename) - 1] = '\0';
+    }
 	heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
 	ESP_LOGI(MAIN_TAG, "Available Space before WiFi app start: %d",
 		 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
@@ -315,13 +341,18 @@ void app_main(void)
 	wifi_app_start(app_config->wifi_conf.ssid,
 		       app_config->wifi_conf.password, audio_files);
 	heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-	free(audio_files);
+	// We no longer need audio_files after passing them to wifi_app_start
+	if (audio_files) {
+		free_filelist(audio_files);
+		audio_files = NULL; 
+	}
 	ESP_LOGI(MAIN_TAG, "Available Space after WiFi app start and audio_files free: %d",
 		 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 	audio_handle = malloc(sizeof(TaskHandle_t));
 
 	ESP_LOGI(MAIN_TAG, "Starting deep sleep button listener.");
 	TaskHandle_t button_handle = NULL;
+	int err_val = 0; // Declare err_val locally before first use
 	err_val = xTaskCreate(check_button_input, "Button checker", 2048, &err_val, 24, // Use err_val to avoid shadowing ret
 			  &button_handle);
 	heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
@@ -330,32 +361,60 @@ void app_main(void)
 	err_val = xTaskCreate(monitor_audio_toggle, "Audio Toggle checker", 2048,
 			  audio_filename, 24, &audio_toggle);
 
-        bool flashing = true;
+    static TickType_t human_detection_start_time = 0;
+    static bool detection_audio_played = false;
+    bool flashing = true;
 	while (1) {
-            heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-            if (aud_is_playing() && flashing) {
-	        ESP_LOGI(MAIN_TAG, "Playing.");
-                gpio_set_level(GPIO_PLAY_LED, 1);
-                flashing = false;
-            }
-            else {
-	        ESP_LOGI(MAIN_TAG, "Not playing.");
-                gpio_set_level(GPIO_PLAY_LED, 0);
-                flashing = true;
-            }
+        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
+        if (aud_is_playing() && flashing) {
+            ESP_LOGI(MAIN_TAG, "Playing.");
+            gpio_set_level(GPIO_PLAY_LED, 1);
+            flashing = false;
+        }
+        else if (!aud_is_playing() && !flashing) {
+            ESP_LOGI(MAIN_TAG, "Not playing.");
+            gpio_set_level(GPIO_PLAY_LED, 0);
+            flashing = true;
+        }
 
-            // Log mmWave sensor data if initialized
-            if (mmwave_h) {
-                bool is_present = mmwave_sensor_motion_detection(mmwave_h);
-                ESP_LOGI(MAIN_TAG, "mmWave Presence: %s", is_present ? "DETECTED" : "NOT DETECTED");
+        // Log mmWave sensor data if initialized
+        if (mmwave_h) {
+            bool is_present = mmwave_sensor_motion_detection(mmwave_h);
+            ESP_LOGI(MAIN_TAG, "mmWave Presence: %s", is_present ? "DETECTED" : "NOT DETECTED");
 
-                if (is_present) {
-                    mmwave_target_data_t target_data;
-                    mmwave_sensor_get_target_data(mmwave_h, &target_data);
-                    ESP_LOGI(MAIN_TAG, "mmWave Target: Num=%u, Range=%.2f m, Speed=%.2f m/s, Energy=%u",
-                             target_data.number, target_data.range, target_data.speed, target_data.energy);
+            if (is_present) {
+                if (human_detection_start_time == 0) {
+                    human_detection_start_time = xTaskGetTickCount();
+                    ESP_LOGI(MAIN_TAG, "Human detection started.");
                 }
+
+                if (app_config && app_config->detection_wait_time_minutes > 0 &&
+                    app_config->detection_audio_filepath) {
+                    TickType_t elapsed_ticks = xTaskGetTickCount() - human_detection_start_time;
+                    // Convert minutes to ticks (1000 ms/tick * 60 s/min * minutes)
+                    TickType_t wait_ticks = (TickType_t)app_config->detection_wait_time_minutes * 60 * 1000 / portTICK_PERIOD_MS;
+                    
+                    if (elapsed_ticks >= wait_ticks && !detection_audio_played) {
+                        ESP_LOGI(MAIN_TAG, "Human detected for %u minutes. Playing audio: %s",
+                                 app_config->detection_wait_time_minutes,
+                                 app_config->detection_audio_filepath);
+                        aud_play_mp3(app_config->detection_audio_filepath);
+                        detection_audio_played = true;
+                    }
+                }
+                
+                mmwave_target_data_t target_data;
+                mmwave_sensor_get_target_data(mmwave_h, &target_data);
+                ESP_LOGI(MAIN_TAG, "mmWave Target: Num=%u, Range=%.2f m, Speed=%.2f m/s, Energy=%u",
+                         target_data.number, target_data.range, target_data.speed, target_data.energy);
+            } else {
+                if (human_detection_start_time != 0) {
+                    ESP_LOGI(MAIN_TAG, "Human no longer detected. Resetting timer.");
+                }
+                human_detection_start_time = 0;
+                detection_audio_played = false;
             }
+        }
 
 
 	    vTaskDelay(1000 / portTICK_PERIOD_MS);
@@ -363,7 +422,7 @@ void app_main(void)
     if (mmwave_h) {
         mmwave_sensor_deinit(mmwave_h);
     }
-	free_filelist(audio_files);
-        
-        
+    if (app_config) { // Free app_config if it was successfully allocated
+        free_app_config(app_config);
+    }
 }

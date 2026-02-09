@@ -127,7 +127,11 @@ static int config_parser_handler(void *user, const char *section,
 		app_config->wifi_conf.password = strdup(value);
 	} else if (MATCH("Audio Configuration", "dir")) {
 		app_config->audio_directory = add_mount_point(value);
-	}
+	} else if (MATCH("Human Detection", "wait_time_minutes")) {
+        app_config->detection_wait_time_minutes = atoi(value);
+    } else if (MATCH("Human Detection", "audio_filepath")) {
+        app_config->detection_audio_filepath = add_mount_point(value);
+    }
 	return 0;
 }
 
@@ -239,3 +243,23 @@ filelist *get_dir_files(const char *dir_path)
 
 	return files;
 }
+
+void free_app_config(app_configuration *config)
+{
+    if (config) {
+        if (config->wifi_conf.ssid) {
+            free(config->wifi_conf.ssid);
+        }
+        if (config->wifi_conf.password) {
+            free(config->wifi_conf.password);
+        }
+        if (config->audio_directory) {
+            free(config->audio_directory);
+        }
+        if (config->detection_audio_filepath) {
+            free(config->detection_audio_filepath);
+        }
+        free(config);
+    }
+}
+

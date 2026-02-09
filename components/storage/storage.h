@@ -32,6 +32,8 @@ typedef struct {
 typedef struct {
     wifi_credentials wifi_conf;
     char* audio_directory;
+    uint32_t detection_wait_time_minutes;
+    char* detection_audio_filepath;
 } app_configuration;
 
 app_configuration* get_app_config(const char* config_path);
@@ -41,6 +43,8 @@ filelist *get_dir_files(const char* dir_path);
 filelist* copy_filelist(const filelist* files);
 
 void free_filelist(filelist *files);
+
+void free_app_config(app_configuration *config);
 
 char* get_full_filepath(const filelist *files, const uint32_t file_idx);
 
