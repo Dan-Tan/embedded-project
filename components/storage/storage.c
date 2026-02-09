@@ -105,9 +105,7 @@ void shut_down_storage()
 
 char *add_mount_point(const char *filepath)
 {
-        ESP_LOGI(SD_TAG, "mount_before");
 	heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-        ESP_LOGI(SD_TAG, "mount_after");
 	const size_t len = strlen(filepath);
 	const size_t mount_len = strlen(MOUNT_POINT);
         const size_t new_len = len + mount_len + 2;
@@ -139,13 +137,11 @@ app_configuration *get_app_config(const char *config_path)
 		(app_configuration *)malloc(sizeof(app_configuration));
 
 	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-        ESP_LOGI(SD_TAG, "before");
 	if (ini_parse(config_path, config_parser_handler, app_conf) < 0) {
 		free(app_conf);
 		return NULL;
 	}
 	        heap_caps_check_integrity(MALLOC_CAP_DEFAULT, true);
-        ESP_LOGI(SD_TAG, "after");
 
 	return app_conf;
 }
@@ -236,7 +232,6 @@ filelist *get_dir_files(const char *dir_path)
 	n_files = 0;
 	while ((dir_ent = readdir(dir)) != NULL) {
 		if (dir_ent->d_type == DT_REG) {
-			ESP_LOG_BUFFER_CHAR(SD_TAG, dir_ent->d_name, 64);
 			files->filepaths[n_files] = strdup(dir_ent->d_name);
 			n_files++;
 		}

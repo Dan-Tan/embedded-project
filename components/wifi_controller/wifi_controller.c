@@ -295,6 +295,9 @@ static esp_err_t format_redirect_req(httpd_req_t *req, const char* redirect_uri)
 
 static esp_err_t play_post_handler(httpd_req_t *req) {
     uint32_t audio_idx = UINT32_MAX;
+    char command[16] = {0};
+    bool has_command = false;
+
     char* buf;
     size_t buf_len;
     buf_len = httpd_req_get_url_query_len(req) + 1;
@@ -309,24 +312,44 @@ static esp_err_t play_post_handler(httpd_req_t *req) {
                 audio_idx = atoi(param);
                 ESP_LOGI(TAG, "Audio Index: %d", audio_idx);
             }
+            if (httpd_query_key_value(buf, "command", command, sizeof(command)) == ESP_OK) {
+                ESP_LOGI(TAG, "Found URL query parameter => command=%s", command);
+                has_command = true;
+            }
         }
         free(buf);
     }
-    ESP_LOGI(TAG, "audio len: %d", audio_files->len);
-    ESP_LOGI(TAG, "audio idx: %d", audio_files->len);
-    if (audio_files->len <= audio_idx) {
-        ESP_LOGI(TAG, "Audio index is given is larger then number of available files.");
-        format_redirect_req(req, "/play-error");
-        ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
-        return ESP_OK;
+
+    if (audio_idx != UINT32_MAX) {
+        ESP_LOGI(TAG, "audio len: %d", audio_files->len);
+        ESP_LOGI(TAG, "audio idx: %d", audio_idx);
+        if (audio_files->len <= audio_idx) {
+            ESP_LOGI(TAG, "Audio index is given is larger then number of available files.");
+            format_redirect_req(req, "/play-error");
+            ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
+            return ESP_OK;
+        }
+        esp_err_t err = _call_audio_play(audio_idx);
+        if (err != ESP_OK) {
+            ESP_LOGI(TAG, "Audio command was blocked");
+            format_redirect_req(req, "/play-error");
+            ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
+            return ESP_OK;
+        }
+    } else if (has_command) {
+        if (strcmp(command, "play") == 0 || strcmp(command, "resume") == 0) {
+            aud_resume();
+        } else if (strcmp(command, "pause") == 0) {
+            aud_pause();
+        } else if (strcmp(command, "stop") == 0) {
+            aud_stop();
+        } else if (strcmp(command, "sine") == 0) {
+            aud_play_sine(440);
+        } else {
+             ESP_LOGW(TAG, "Unknown command received: %s", command);
+        }
     }
-    esp_err_t err = _call_audio_play(audio_idx);
-    if (err != ESP_OK) {
-        ESP_LOGI(TAG, "Audio command was");
-        format_redirect_req(req, "/play-error");
-        ESP_ERROR_CHECK(httpd_resp_send(req, "", 0));
-        return ESP_OK;
-    }
+
     httpd_resp_send_err(req, 204, "");
 
     return ESP_OK;
@@ -336,6 +359,40 @@ static const httpd_uri_t play = {
     .uri       = "/play",
     .method    = HTTP_POST,
     .handler   = play_post_handler,
+    .user_ctx  = NULL
+};
+
+static esp_err_t volume_post_handler(httpd_req_t *req) {
+    char* buf;
+    size_t buf_len;
+    char param[32];
+    int volume = -1;
+
+    buf_len = req->content_len + 1;
+    if (buf_len > 1) {
+        buf = malloc(buf_len);
+        if (httpd_req_recv(req, buf, buf_len) <= 0) {
+            free(buf);
+            return ESP_FAIL;
+        }
+        buf[buf_len - 1] = '\0'; // Ensure null termination
+
+        if (httpd_query_key_value(buf, "val", param, sizeof(param)) == ESP_OK) {
+            volume = atoi(param);
+            ESP_LOGI(TAG, "Volume set to: %d", volume);
+            aud_set_volume(volume);
+        }
+        free(buf);
+    }
+    
+    httpd_resp_send_err(req, 204, "");
+    return ESP_OK;
+}
+
+static const httpd_uri_t volume_uri = {
+    .uri       = "/volume",
+    .method    = HTTP_POST,
+    .handler   = volume_post_handler,
     .user_ctx  = NULL
 };
 
@@ -379,6 +436,7 @@ static httpd_handle_t start_webserver(void)
         httpd_register_uri_handler(server, &echo);
         httpd_register_uri_handler(server, &play_error);
         httpd_register_uri_handler(server, &play);
+        httpd_register_uri_handler(server, &volume_uri);
         httpd_register_uri_handler(server, &home);
         httpd_register_uri_handler(server, &controller);
         return server;

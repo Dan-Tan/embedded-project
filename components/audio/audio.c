@@ -49,6 +49,7 @@ static struct audio_source SOURCE = {
 
 static bool _IS_PAUSED = false;
 static bool _IS_STOPPED = true;
+static uint32_t VOLUME = 12;
 
 static TaskHandle_t AUDIO_HANDLE = NULL;
 
@@ -156,8 +157,16 @@ aud_err_t aud_init(const struct aud_i2s_config_t *config) {
 
 void lower_volume(short* out, int n_samples) {
     for (int i = 0; i < n_samples; i++) {
-        out[i] = out[i] / 8;
+        out[i] = (short)(out[i] * ((float)VOLUME) / 100.0);
     }
+}
+
+void aud_set_volume(uint32_t vol) {
+    if (vol > 100) {
+        vol = 100;
+    }
+    VOLUME = vol;
+    ESP_LOGI(AUDIO_TAG, "Volume set to %d", VOLUME);
 }
 
 void mono_to_stereo(short* out, int n_samples) {
@@ -415,6 +424,7 @@ aud_err_t aud_play_mp3(char* filepath) {
         else {
             vTaskResume(AUDIO_HANDLE);
             _IS_PAUSED = false;
+            _IS_STOPPED = false;
         }
         if (ret == pdPASS) {
             ESP_LOGI(AUDIO_TAG, "Switching to playing mp3 file.");
@@ -443,6 +453,8 @@ aud_err_t aud_play_sine(uint32_t freq) {
         }
         else {
             vTaskResume(AUDIO_HANDLE);
+            _IS_PAUSED = false;
+            _IS_STOPPED = false;
         }
         if (ret == pdPASS) {
             ESP_LOGI(AUDIO_TAG, "Switching to playing sine wave.");
@@ -500,6 +512,10 @@ aud_err_t aud_stop() {
         ESP_LOGI(AUDIO_TAG, "Failed to send stop notification. The previous message may not have been accepted");
         return AUD_FAIL;
     }
+}
+
+int aud_is_playing(void) {
+    return (!_IS_STOPPED && !_IS_PAUSED) ? 1 : 0;
 }
 
 void aud_main(void *unused) {

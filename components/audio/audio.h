@@ -27,10 +27,14 @@ aud_err_t aud_play_sine(uint32_t freq);
 
 aud_err_t aud_play_mp3(char* filepath);
 
+void aud_set_volume(uint32_t vol);
+
 aud_err_t aud_pause();
 
 aud_err_t aud_resume();
 
 aud_err_t aud_stop();
+
+int aud_is_playing(void);
 
 #endif
