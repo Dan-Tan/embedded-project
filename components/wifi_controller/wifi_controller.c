@@ -421,6 +421,25 @@ static const httpd_uri_t controller = {
     .user_ctx = NULL
 };
 
+/* An HTTP GET handler for human detection status */
+static esp_err_t human_detection_status_get_handler(httpd_req_t *req)
+{
+    bool detected = get_human_detection_status();
+    char json_response[30];
+    snprintf(json_response, sizeof(json_response), "{\"detected\": %s}", detected ? "true" : "false");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json_response, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+static const httpd_uri_t human_detection_status_uri = {
+    .uri       = "/api/human_detection_status",
+    .method    = HTTP_GET,
+    .handler   = human_detection_status_get_handler,
+    .user_ctx  = NULL
+};
+
 static httpd_handle_t start_webserver(void)
 {
     httpd_handle_t server = NULL;
@@ -439,6 +458,7 @@ static httpd_handle_t start_webserver(void)
         httpd_register_uri_handler(server, &volume_uri);
         httpd_register_uri_handler(server, &home);
         httpd_register_uri_handler(server, &controller);
+        httpd_register_uri_handler(server, &human_detection_status_uri); // Register new handler
         return server;
     }
 

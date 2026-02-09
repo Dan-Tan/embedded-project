@@ -71,6 +71,7 @@ const char *MAIN_TAG = "MAIN";
 
 static bool has_sd_card = true;
 static TaskHandle_t *audio_handle = NULL;
+static bool g_human_detected = false; // Global variable to store human detection status
 
 enum { PLAYING = 0, PAUSED, NOT_PLAYING, UNKNOWN };
 
@@ -144,6 +145,10 @@ void check_button_input(void *unused)
 		prev_lvl = current_lvl;
 		vTaskDelay(10 / portTICK_PERIOD_MS);
 	}
+}
+
+bool get_human_detection_status(void) {
+    return g_human_detected;
 }
 
 void app_main(void)
@@ -380,6 +385,7 @@ void app_main(void)
         // Log mmWave sensor data if initialized
         if (mmwave_h) {
             bool is_present = mmwave_sensor_motion_detection(mmwave_h);
+            g_human_detected = is_present; // Update global status
             ESP_LOGI(MAIN_TAG, "mmWave Presence: %s", is_present ? "DETECTED" : "NOT DETECTED");
 
             if (is_present) {
