@@ -28,21 +28,6 @@
 
 #include "connect.h"
 
-static const struct aud_i2s_config_t audio_conf = { .lrc_gpio = 26,
-						    .bclk_gpio = 25,
-						    .dout_gpio = 23,
-						    .din_gpio = (-1) };
-
-static const struct voltage_read_config_t voltage_conf = {
-	.channel = ADC_CHANNEL_6,
-	.width = ADC_WIDTH_BIT_12,
-	.atten = ADC_ATTEN_DB_12,
-	.unit = ADC_UNIT_1,
-	.div_coef = { .numerator = 2, .denominator = 1 },
-	.default_vref = 3900,
-	.n_samples = 64
-};
-
 #include "driver/gpio.h"
 
 #include "audio.h"
@@ -61,49 +46,30 @@ static const struct voltage_read_config_t voltage_conf = {
 #define GPIO_PLAY_LED 22
 #define GPIO_PLAY_LED_PIN_SEL (1ULL << GPIO_PLAY_LED)
 
+// mmWave sensor I2C definitions
+#define MMWAVE_I2C_SDA_PIN 21
+#define MMWAVE_I2C_SCL_PIN 4
+#define MMWAVE_I2C_ADDR 0x2B
+#define MMWAVE_I2C_PORT I2C_NUM_0
+
+static const struct aud_i2s_config_t audio_conf = { .lrc_gpio = 26,
+						    .bclk_gpio = 25,
+						    .dout_gpio = 23,
+						    .din_gpio = (-1) };
+
+static const struct voltage_read_config_t voltage_conf = {
+	.channel = ADC_CHANNEL_6,
+	.width = ADC_WIDTH_BIT_12,
+	.atten = ADC_ATTEN_DB_12,
+	.unit = ADC_UNIT_1,
+	.div_coef = { .numerator = 2, .denominator = 1 },
+	.default_vref = 3900,
+	.n_samples = 64
+};
+
 const char *MAIN_TAG = "MAIN";
 
-// Temporary I2C scanning function for debugging
-static void i2c_scanner(void) {
-    // Configure I2C
-    i2c_config_t conf = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = 21, // Use pin 21 for SDA
-        .scl_io_num = 4,  // Use pin 4 for SCL
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master.clk_speed = 100000,
-    };
-    // Install driver, scan, then delete driver
-    i2c_param_config(I2C_NUM_0, &conf);
-    esp_err_t driver_install_ret = i2c_driver_install(I2C_NUM_0, conf.mode, 0, 0, 0);
-    if (driver_install_ret != ESP_OK) {
-        ESP_LOGE("I2C_SCANNER", "Failed to install I2C driver for scanning: %s", esp_err_to_name(driver_install_ret));
-        return;
-    }
-
-    ESP_LOGI("I2C_SCANNER", "Scanning for I2C devices...");
-    uint8_t address;
-    int devices_found = 0;
-    for (address = 1; address < 127; address++) {
-        i2c_cmd_handle_t cmd = i2c_cmd_link_create();
-        i2c_master_start(cmd);
-        i2c_master_write_byte(cmd, (address << 1) | I2C_MASTER_WRITE, true);
-        i2c_master_stop(cmd);
-        esp_err_t ret = i2c_master_cmd_begin(I2C_NUM_0, cmd, 50 / portTICK_PERIOD_MS);
-        i2c_cmd_link_delete(cmd);
-        if (ret == ESP_OK) {
-            ESP_LOGI("I2C_SCANNER", "Found device at address 0x%02X", address);
-            devices_found++;
-        }
-    }
-    ESP_LOGI("I2C_SCANNER", "Scan complete. Found %d devices.", devices_found);
-    i2c_driver_delete(I2C_NUM_0);
-}
-
-
 static bool has_sd_card = true;
-static bool alarm_played = false;
 static TaskHandle_t *audio_handle = NULL;
 
 enum { PLAYING = 0, PAUSED, NOT_PLAYING, UNKNOWN };
@@ -112,7 +78,6 @@ void monitor_audio_toggle(void *filename)
 {
 	uint32_t current_lvl = 0;
 	uint32_t prev_lvl = 0;
-	uint32_t audio_state = UNKNOWN;
 
 	uint32_t count = 0;
 	while (1) {
@@ -144,7 +109,7 @@ void monitor_audio_toggle(void *filename)
 			count++;
 		}
 		prev_lvl = current_lvl;
-		vTaskDelay(10);
+		vTaskDelay(10 / portTICK_PERIOD_MS);
 	}
 	free(audio_handle);
 	audio_handle = NULL;
@@ -177,15 +142,12 @@ void check_button_input(void *unused)
 			esp_deep_sleep_start();
 		}
 		prev_lvl = current_lvl;
-		vTaskDelay(10);
+		vTaskDelay(10 / portTICK_PERIOD_MS);
 	}
 }
 
 void app_main(void)
 {
-	// Run the I2C scanner first for debugging
-	i2c_scanner();
-
 	ESP_LOGI(MAIN_TAG, "Configuring power button.");
 	gpio_config_t power_io_conf = {};
 	power_io_conf.intr_type = GPIO_INTR_DISABLE;
@@ -260,17 +222,58 @@ void app_main(void)
 	ESP_LOGI(MAIN_TAG, "Available Space after storage setup: %d",
 		 (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
-    // Initialize mmWave sensor
-    ret = mmwave_init();
+    // Initialize I2C for mmWave sensor
+    i2c_config_t i2c_conf = {
+        .mode = I2C_MODE_MASTER,
+        .sda_io_num = MMWAVE_I2C_SDA_PIN,
+        .scl_io_num = MMWAVE_I2C_SCL_PIN,
+        .sda_pullup_en = GPIO_PULLUP_ENABLE,
+        .scl_pullup_en = GPIO_PULLUP_ENABLE,
+        .master = {
+            .clk_speed = 100000, // 100KHz
+        },
+        .clk_flags = 0,
+    };
+    ret = i2c_param_config(MMWAVE_I2C_PORT, &i2c_conf);
     if (ret != ESP_OK) {
-        ESP_LOGE(MAIN_TAG, "Failed to initialize mmWave sensor: %s", esp_err_to_name(ret));
+        ESP_LOGE(MAIN_TAG, "Failed to configure I2C bus: %s", esp_err_to_name(ret));
     } else {
-        ESP_LOGI(MAIN_TAG, "mmWave sensor initialized successfully via I2C.");
+        ret = i2c_driver_install(MMWAVE_I2C_PORT, i2c_conf.mode, 0, 0, 0);
+        if (ret != ESP_OK) {
+            ESP_LOGE(MAIN_TAG, "Failed to install I2C driver: %s", esp_err_to_name(ret));
+        } else {
+            ESP_LOGI(MAIN_TAG, "I2C master driver installed successfully.");
+        }
+    }
+
+    // Initialize mmWave sensor using new C-style wrapper
+    mmwave_sensor_handle_t mmwave_h = NULL;
+    if (ret == ESP_OK) { // Only try to initialize if I2C is OK
+        mmwave_h = mmwave_sensor_init_i2c(MMWAVE_I2C_PORT, MMWAVE_I2C_ADDR);
+        if (mmwave_h == NULL) {
+            ESP_LOGE(MAIN_TAG, "Failed to create mmWave sensor handle.");
+        } else {
+            if (!mmwave_sensor_begin(mmwave_h)) {
+                ESP_LOGE(MAIN_TAG, "Failed to begin mmWave sensor communication.");
+                mmwave_sensor_deinit(mmwave_h);
+                mmwave_h = NULL;
+            } else {
+                ESP_LOGI(MAIN_TAG, "mmWave sensor initialized successfully via I2C.");
+                // Set detection range to 0.25m-2m (25cm-200cm) and trigger at 25cm for a small room
+                mmwave_sensor_set_detection_range(mmwave_h, 25, 200, 25); // min, max, trig
+                ESP_LOGI(MAIN_TAG, "mmWave detection range set to 0.25m-2.0m (25-200cm).");
+
+                // Set low sensitivity (e.g., 7 for both trigger and hold)
+                mmwave_sensor_set_trig_sensitivity(mmwave_h, 7);
+                mmwave_sensor_set_keep_sensitivity(mmwave_h, 7);
+                ESP_LOGI(MAIN_TAG, "mmWave sensitivity set to Trigger: 7, Hold: 7 (low sensitivity).");
+            }
+        }
     }
     ESP_LOGI(MAIN_TAG, "Available Space after mmWave sensor setup: %d",
          (int)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
 
-	int err_val = 0; // Renamed to avoid conflict with `ret`
+	int err_val = 0;
 	char *audio_filename = (char *)calloc(32, sizeof(char));
 	strcpy(audio_filename, MOUNT_POINT "/");
 
@@ -341,13 +344,25 @@ void app_main(void)
                 flashing = true;
             }
 
-            // Log mmWave sensor data
-            bool is_present = mmwave_is_presence_detected();
-            ESP_LOGI(MAIN_TAG, "mmWave Presence: %s", is_present ? "DETECTED" : "NOT DETECTED");
+            // Log mmWave sensor data if initialized
+            if (mmwave_h) {
+                bool is_present = mmwave_sensor_motion_detection(mmwave_h);
+                ESP_LOGI(MAIN_TAG, "mmWave Presence: %s", is_present ? "DETECTED" : "NOT DETECTED");
+
+                if (is_present) {
+                    mmwave_target_data_t target_data;
+                    mmwave_sensor_get_target_data(mmwave_h, &target_data);
+                    ESP_LOGI(MAIN_TAG, "mmWave Target: Num=%u, Range=%.2f m, Speed=%.2f m/s, Energy=%u",
+                             target_data.number, target_data.range, target_data.speed, target_data.energy);
+                }
+            }
 
 
-	    vTaskDelay(1000 / portTICK_RATE_MS);
+	    vTaskDelay(1000 / portTICK_PERIOD_MS);
 	}
+    if (mmwave_h) {
+        mmwave_sensor_deinit(mmwave_h);
+    }
 	free_filelist(audio_files);
         
         

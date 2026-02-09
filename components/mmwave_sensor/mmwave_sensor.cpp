@@ -1,229 +1,199 @@
 #include "mmwave_sensor.h"
-#include "driver/i2c.h"
-#include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h" // For vTaskDelay
+#include "DFRobot_C4001.h"
+#include <stdlib.h>
+#include <cstring>
 
-static const char *TAG = "MMWAVE_SENSOR";
+struct mmwave_sensor_t {
+    DFRobot_C4001* sensor;
+};
 
-// Correct registers from the DFRobot_C4001.h library for the C4001 (SEN0610) sensor
-#define REG_STATUS              0x00
-#define REG_CTRL0               0x01
-#define REG_CTRL1               0x02
-#define REG_SOFT_VERSION        0x03
-#define REG_RESULT_STATUS       0x10
-#define REG_RESULT_RANGE_L      0x11
-#define REG_RESULT_RANGE_H      0x12
-#define REG_RESULT_SPEED_L      0x13
-#define REG_RESULT_SPEED_H      0x14
-#define REG_RESULT_ENERGY_L     0x15
-#define REG_RESULT_ENERGY_H     0x16
-
-// Registers for 'Presence Detection' mode
-#define REG_E_MIN_RANGE_L       0x25
-#define REG_E_MIN_RANGE_H       0x26
-#define REG_E_MAX_RANGE_L       0x27
-#define REG_E_MAX_RANGE_H       0x28
-#define REG_E_TRIG_RANGE_L      0x29
-#define REG_E_TRIG_RANGE_H      0x2A
-
-// Commands for REG_CTRL0 and REG_CTRL1
-typedef enum {
-  eStartSen     = 0x55,
-  eStopSen      = 0x33,
-  eResetSen     = 0xCC,
-  eRecoverSen   = 0xAA,
-  eSaveParams   = 0x5C,
-  eChangeMode   = 0x3B,
-} eSetMode_t;
-
-
-// Helper functions for I2C communication using ESP-IDF driver
-static esp_err_t write_reg(uint8_t reg, const uint8_t *data, size_t len) {
-    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
-    i2c_master_start(cmd);
-    i2c_master_write_byte(cmd, (MMWAVE_I2C_ADDR << 1) | I2C_MASTER_WRITE, true);
-    i2c_master_write_byte(cmd, reg, true);
-    if (len > 0) {
-        i2c_master_write(cmd, data, len, true);
+mmwave_sensor_handle_t mmwave_sensor_init_i2c(i2c_port_t port, uint8_t i2c_addr) {
+    mmwave_sensor_handle_t handle = (mmwave_sensor_handle_t)malloc(sizeof(struct mmwave_sensor_t));
+    if (handle == NULL) {
+        return NULL;
     }
-    i2c_master_stop(cmd);
-    esp_err_t ret = i2c_master_cmd_begin(MMWAVE_I2C_PORT, cmd, 1000 / portTICK_PERIOD_MS);
-    i2c_cmd_link_delete(cmd);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "I2C write to reg 0x%02X failed: %s", reg, esp_err_to_name(ret));
+    handle->sensor = new DFRobot_C4001_I2C(port, i2c_addr);
+    if (handle->sensor == NULL) {
+        free(handle);
+        return NULL;
     }
-    return ret;
+    return handle;
 }
 
-static esp_err_t read_reg(uint8_t reg, uint8_t *data, size_t len) {
-    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
-    i2c_master_start(cmd);
-    i2c_master_write_byte(cmd, (MMWAVE_I2C_ADDR << 1) | I2C_MASTER_WRITE, true);
-    i2c_master_write_byte(cmd, reg, true);
-    
-    i2c_master_start(cmd); // Repeated start
-    i2c_master_write_byte(cmd, (MMWAVE_I2C_ADDR << 1) | I2C_MASTER_READ, true);
-    if (len > 1) {
-        i2c_master_read(cmd, data, len - 1, I2C_MASTER_ACK);
+mmwave_sensor_handle_t mmwave_sensor_init_uart(uart_port_t port, uint32_t baud, uint8_t rx_pin, uint8_t tx_pin) {
+    mmwave_sensor_handle_t handle = (mmwave_sensor_handle_t)malloc(sizeof(struct mmwave_sensor_t));
+    if (handle == NULL) {
+        return NULL;
     }
-    if (len > 0) {
-        i2c_master_read_byte(cmd, data + len - 1, I2C_MASTER_NACK);
+    handle->sensor = new DFRobot_C4001_UART(port, baud, rx_pin, tx_pin);
+    if (handle->sensor == NULL) {
+        free(handle);
+        return NULL;
     }
-    i2c_master_stop(cmd);
-    
-    esp_err_t ret = i2c_master_cmd_begin(MMWAVE_I2C_PORT, cmd, 1000 / portTICK_PERIOD_MS);
-    i2c_cmd_link_delete(cmd);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "I2C read from reg 0x%02X failed: %s", reg, esp_err_to_name(ret));
-    }
-    return ret;
+    return handle;
 }
 
-// Corresponds to DFRobot_C4001::setSensor
-static esp_err_t set_sensor(eSetMode_t mode) {
-    uint8_t temp = mode;
-    uint8_t reg = REG_CTRL0;
-    int delay_ms = 0;
-
-    switch(mode) {
-        case eStartSen:
-            reg = REG_CTRL0;
-            delay_ms = 200;
-            break;
-        case eStopSen:
-            reg = REG_CTRL0;
-            delay_ms = 200;
-            break;
-        case eResetSen:
-            reg = REG_CTRL0;
-            delay_ms = 1500;
-            break;
-        case eSaveParams:
-            reg = REG_CTRL1;
-            delay_ms = 500;
-            break;
-        case eRecoverSen:
-            reg = REG_CTRL1;
-            delay_ms = 800;
-            break;
-        case eChangeMode:
-            reg = REG_CTRL1;
-            delay_ms = 1500;
-            break;
-        default:
-            return ESP_ERR_INVALID_ARG;
-    }
-
-    esp_err_t ret = write_reg(reg, &temp, 1);
-    if (ret == ESP_OK && delay_ms > 0) {
-        vTaskDelay(delay_ms / portTICK_PERIOD_MS);
-    }
-    return ret;
-}
-
-
-// Public C-API Implementation
-extern "C" {
-
-esp_err_t mmwave_init(void) {
-    i2c_config_t conf = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = MMWAVE_I2C_SDA_GPIO,
-        .scl_io_num = MMWAVE_I2C_SCL_GPIO,
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master = {
-            .clk_speed = 100000 // 100KHz
+void mmwave_sensor_deinit(mmwave_sensor_handle_t handle) {
+    if (handle) {
+        if (handle->sensor) {
+            delete handle->sensor;
         }
-    };
-    esp_err_t ret = i2c_param_config(MMWAVE_I2C_PORT, &conf);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "I2C param config failed: %s", esp_err_to_name(ret));
-        return ret;
+        free(handle);
     }
-    // No need to install driver if already installed
-    ret = i2c_driver_install(MMWAVE_I2C_PORT, conf.mode, 0, 0, 0);
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "I2C driver install failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-    ESP_LOGI(TAG, "mmWave I2C driver initialized on SDA:%d, SCL:%d, Port:%d", MMWAVE_I2C_SDA_GPIO, MMWAVE_I2C_SCL_GPIO, MMWAVE_I2C_PORT);
-
-    vTaskDelay(500 / portTICK_PERIOD_MS); // Wait for sensor to power up
-
-    // Check sensor presence by reading software version
-    uint8_t version;
-    ret = read_reg(REG_SOFT_VERSION, &version, 1);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to read sensor version. Is the sensor connected and address correct?");
-        return ret;
-    }
-    ESP_LOGI(TAG, "Sensor software version: 0x%02X", version);
-
-    // Start sensor operation
-    ESP_LOGI(TAG, "Starting sensor...");
-    ret = set_sensor(eStartSen);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start sensor.");
-        return ret;
-    }
-
-    // Check status
-    uint8_t status;
-    ret = read_reg(REG_STATUS, &status, 1);
-     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to read sensor status after starting.");
-        return ret;
-    }
-    ESP_LOGI(TAG, "Sensor status: 0x%02X. WorkStatus: %d, WorkMode: %d, InitStatus: %d", 
-        status, (status & 0x01), (status & 0x02) >> 1, (status & 0x80) >> 7);
-
-    return ESP_OK;
 }
 
-bool mmwave_is_presence_detected(void) {
-    uint8_t status = 0;
-    // Add a small delay, as some I2C devices need time to prepare data for specific registers.
-    vTaskDelay(10 / portTICK_PERIOD_MS); 
-    esp_err_t err = read_reg(REG_RESULT_STATUS, &status, 1);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to read presence status.");
-        return false;
+bool mmwave_sensor_begin(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        // The real begin is now part of the constructor in the C++ classes
+        // This function can be used for a presence check
+        if (handle->sensor->uartI2CFlag == I2C_FLAG) {
+             DFRobot_C4001_I2C* i2c_sensor = static_cast<DFRobot_C4001_I2C*>(handle->sensor);
+             return i2c_sensor->begin();
+        } else {
+             DFRobot_C4001_UART* uart_sensor = static_cast<DFRobot_C4001_UART*>(handle->sensor);
+             return uart_sensor->begin();
+        }
     }
-    
-    ESP_LOGD(TAG, "Raw presence status from REG_RESULT_STATUS: 0x%02X", status);
-    // Per DFRobot_C4001::motionDetection, the first bit indicates motion/presence.
-    return (status & 0x01);
+    return false;
 }
 
-esp_err_t mmwave_set_detection_range(uint16_t min_cm, uint16_t max_cm, uint16_t trigger_cm) {
-    // Note: The C4001 sensor in presence detection mode (eExitMode) uses these registers.
-    // Ensure the sensor is in the correct mode if issues arise.
-    uint8_t data[6];
-    data[0] = min_cm & 0xFF;
-    data[1] = (min_cm >> 8) & 0xFF;
-    data[2] = max_cm & 0xFF;
-    data[3] = (max_cm >> 8) & 0xFF;
-    data[4] = trigger_cm & 0xFF;
-    data[5] = (trigger_cm >> 8) & 0xFF;
-    
-    esp_err_t err = write_reg(REG_E_MIN_RANGE_L, data, sizeof(data));
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write detection range settings.");
-        return err;
-    }
 
-    // After setting parameters, they must be saved to take effect and persist.
-    ESP_LOGI(TAG, "Detection range sent. Saving parameters to sensor flash...");
-    err = set_sensor(eSaveParams);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to save parameters.");
-        return err;
+bool mmwave_sensor_motion_detection(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->motionDetection();
     }
-    
-    ESP_LOGI(TAG, "Detection range successfully set and saved.");
-    return ESP_OK;
+    return false;
 }
 
-} // extern "C"
+void mmwave_sensor_set_sensor_mode(mmwave_sensor_handle_t handle, mmwave_mode_t mode) {
+    if (handle && handle->sensor) {
+        handle->sensor->setSensorMode((eMode_t)mode);
+    }
+}
+
+bool mmwave_sensor_set_delay(mmwave_sensor_handle_t handle, uint8_t trig, uint16_t keep) {
+    if (handle && handle->sensor) {
+        return handle->sensor->setDelay(trig, keep);
+    }
+    return false;
+}
+
+uint8_t mmwave_sensor_get_trig_delay(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTrigDelay();
+    }
+    return 0;
+}
+
+uint16_t mmwave_sensor_get_keep_timeout(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getKeepTimerout();
+    }
+    return 0;
+}
+
+bool mmwave_sensor_set_detection_range(mmwave_sensor_handle_t handle, uint16_t min, uint16_t max, uint16_t trig) {
+    if (handle && handle->sensor) {
+        return handle->sensor->setDetectionRange(min, max, trig);
+    }
+    return false;
+}
+
+uint16_t mmwave_sensor_get_trig_range(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTrigRange();
+    }
+    return 0;
+}
+
+uint16_t mmwave_sensor_get_max_range(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getMaxRange();
+    }
+    return 0;
+}
+
+uint16_t mmwave_sensor_get_min_range(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getMinRange();
+    }
+    return 0;
+}
+
+bool mmwave_sensor_set_trig_sensitivity(mmwave_sensor_handle_t handle, uint8_t sensitivity) {
+    if (handle && handle->sensor) {
+        return handle->sensor->setTrigSensitivity(sensitivity);
+    }
+    return false;
+}
+
+uint8_t mmwave_sensor_get_trig_sensitivity(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTrigSensitivity();
+    }
+    return 0;
+}
+
+bool mmwave_sensor_set_keep_sensitivity(mmwave_sensor_handle_t handle, uint8_t sensitivity) {
+    if (handle && handle->sensor) {
+        return handle->sensor->setKeepSensitivity(sensitivity);
+    }
+    return false;
+}
+
+uint8_t mmwave_sensor_get_keep_sensitivity(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getKeepSensitivity();
+    }
+    return 0;
+}
+
+mmwave_sensor_status_t mmwave_sensor_get_status(mmwave_sensor_handle_t handle) {
+    mmwave_sensor_status_t status;
+    memset(&status, 0, sizeof(mmwave_sensor_status_t));
+    if (handle && handle->sensor) {
+        sSensorStatus_t cpp_status = handle->sensor->getStatus();
+        status.workStatus = cpp_status.workStatus;
+        status.workMode = cpp_status.workMode;
+        status.initStatus = cpp_status.initStatus;
+    }
+    return status;
+}
+
+uint8_t mmwave_sensor_get_target_number(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTargetNumber();
+    }
+    return 0;
+}
+
+float mmwave_sensor_get_target_speed(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTargetSpeed();
+    }
+    return 0.0;
+}
+
+float mmwave_sensor_get_target_range(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTargetRange();
+    }
+    return 0.0;
+}
+
+uint32_t mmwave_sensor_get_target_energy(mmwave_sensor_handle_t handle) {
+    if (handle && handle->sensor) {
+        return handle->sensor->getTargetEnergy();
+    }
+    return 0;
+}
+
+void mmwave_sensor_get_target_data(mmwave_sensor_handle_t handle, mmwave_target_data_t* target_data)
+{
+    if (handle && handle->sensor && target_data) {
+        target_data->number = handle->sensor->getTargetNumber();
+        target_data->range = handle->sensor->getTargetRange();
+        target_data->speed = handle->sensor->getTargetSpeed();
+        target_data->energy = handle->sensor->getTargetEnergy();
+    }
+}
