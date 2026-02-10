@@ -29,6 +29,7 @@
 static const char *TAG = "WIFI CONTROLLER";
 static httpd_handle_t server = NULL;
 static filelist* audio_files;
+static bool is_webserver_initialized = false;
 
 static SemaphoreHandle_t home_page_lock;
 
@@ -36,6 +37,18 @@ static SemaphoreHandle_t home_page_lock;
  * const char* failed_to_play_webpage
  * char *home_webpage*/
 #include "webpages.h"
+
+static void clone_home_webpage_to_ram(void) {
+    ESP_LOGI(TAG, "Cloning home webpage to RAM");
+    // Add extra space for dynamic content. 256 bytes should be plenty.
+    char *new_home_webpage = malloc(strlen(home_webpage) + 256);
+    if (new_home_webpage) {
+        strcpy(new_home_webpage, home_webpage);
+        home_webpage = new_home_webpage; // home_webpage now points to the buffer in RAM
+    } else {
+        ESP_LOGE(TAG, "Failed to allocate memory for home page!");
+    }
+}
 
 static esp_err_t _call_audio_play(const uint32_t aud_idx) {
     char *mp3_filename = get_full_filepath(audio_files, aud_idx);
@@ -483,6 +496,12 @@ void webserver_handle_disconnect() {
 void webserver_handle_connect() {
     if (server == NULL) {
         ESP_LOGI(TAG, "Starting webserver");
+
+        if (!is_webserver_initialized) {
+            clone_home_webpage_to_ram();
+            is_webserver_initialized = true;
+        }
+
         server = start_webserver();
     } 
     else {

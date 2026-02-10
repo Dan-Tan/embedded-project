@@ -269,9 +269,9 @@ void app_main(void)
                 ESP_LOGI(MAIN_TAG, "mmWave detection range set to 0.25m-2.0m (25-200cm).");
 
                 // Set low sensitivity (e.g., 7 for both trigger and hold)
-                mmwave_sensor_set_trig_sensitivity(mmwave_h, 7);
-                mmwave_sensor_set_keep_sensitivity(mmwave_h, 7);
-                ESP_LOGI(MAIN_TAG, "mmWave sensitivity set to Trigger: 7, Hold: 7 (low sensitivity).");
+                mmwave_sensor_set_trig_sensitivity(mmwave_h, 3);
+                mmwave_sensor_set_keep_sensitivity(mmwave_h, 3);
+                ESP_LOGI(MAIN_TAG, "mmWave sensitivity set to Trigger: 3, Hold: 3 (high sensitivity).");
             }
         }
     }
